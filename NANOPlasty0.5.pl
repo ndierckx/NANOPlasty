@@ -543,7 +543,7 @@ undef %rejected_read_ids;
 
 #Read the config file----------------------------------------------------------------------------------------------
 
-open(CONFIG, $config) or die "Error:Can't open the configuration file, please check the manual!\n\nUsage: perl NOVOLoci0.7.pl -c config.txt\n";
+open(CONFIG, $config) or die "Error:Can't open the configuration file, please check the manual!\n\nUsage: perl NANOPlasty0.5.pl -c config.txt\n";
 
 while (my $line = <CONFIG>)
 {
