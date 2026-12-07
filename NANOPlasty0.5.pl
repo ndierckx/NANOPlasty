@@ -1,7 +1,7 @@
 #!/usr/bin/env perl
 ######################################################
 #         SOFTWARE COPYRIGHT NOTICE AGREEMENT        #
-#  Copyright (C) {2025}  {Nicolas Dierckxsens}  #
+#  Copyright (C) {2026}  {Nicolas Dierckxsens}  #
 #              All Rights Reserved                   #
 #         See file LICENSE for details.              #
 ######################################################
@@ -1027,7 +1027,7 @@ else
 
 print "\n\n-----------------------------------------------";
 print "\nNANOPlasty\n";
-print "Version 0.3\n";
+print "Version 0.5\n";
 print "Author: Nicolas Dierckxsens, (c) 2026\n";
 print "-----------------------------------------------\n\n";
 
@@ -1062,7 +1062,7 @@ print "Use full dataset      = ".$full_dataset_PB."\n\n";
 
 print OUTPUT4 "\n\n-----------------------------------------------";
 print OUTPUT4 "\nNANOPlasty\n";
-print OUTPUT4 "Version 0.3\n";
+print OUTPUT4 "Version 0.5\n";
 print OUTPUT4 "Author: Nicolas Dierckxsens, (c) 2026\n";
 print OUTPUT4 "-----------------------------------------------\n\n";
 
@@ -1153,7 +1153,7 @@ if ($type eq "mito_plant" && $extend_seed_directly ne "")
     die "\n'Extend seed directly' cannot be used when 'Type' is 'mito_plant', the built-in mito seeds need the seed-read search, please check the configuration file!\n";
 }
 
-my $USAGE = "\nUsage: perl NANOPlasty0.3.pl -c config_example.txt";
+my $USAGE = "\nUsage: perl NANOPlasty0.5.pl -c config_example.txt";
 
 if (($NP_reads ne "" || $input_reads_DB_folder_NP ne "") && ($PB_reads ne "" || $input_reads_DB_folder_PB ne ""))
 {
@@ -4565,14 +4565,7 @@ CHLORO_SEED_FINAL_CHECK0:
         }
     }
     CHLORO_SEED_FINAL_CHECK0b:
-
-    # mito_plant: a start read that lies mostly in the contigs assembled so far only rebuilds them. The gene check
-    # above asks whether the gene is assembled, the seed-read check below looks at 2 kb around the gene only. Bhutan
-    # Calanthe (0.3w, replay on the saved mito reads): the cox2 start read was 5.8 of its 6.6 kb on the 19.3 kb atp6
-    # circle and 0.7 kb past a 241 bp repeat (a rare recombinant read); the contig grew at its circle end, went round
-    # the circle and closed on itself, and the merge joined the two copies (34.6 kb). When more than
-    # $mito_plant_assembly_frac of the start read (HSPs merged) is assembled, the gene's panel votes again without it
-    # (the read is in %rejected_read_ids), at most $mito_plant_assembly_max times.
+	
     if ($type eq "mito_plant" && -s $final_assembly_file && length($seed_input_read) >= 1000)
     {
         my $sa_min_id_tmp = $seed_read_assembly_id_ONT;
@@ -5305,11 +5298,6 @@ REP_TEST_NP: while ($u < 250)
                         $repetitive_detect1 = "yes";
                         print {$filehandle{$seed_id2}} $check_repetitive2." REP_DETECT1\n";
                     }
-
-                    # The distance back to the first copy is measured from the length of $end_repetitive, not from $vl:
-                    # a contig shorter than $vl is all of $end_repetitive. Bhutan Calanthe_mito_1 (0.3w): atp6b, 20-24 kb
-                    # with its end on its start, got REP_DETECT3a 45,480-49,479 (real 19.4 kb), the read search then
-                    # moved its query window ~48 kb back, past the contig start, and waited for ever on empty BLAST files.
                     if ($check_repetitive2c > 1)
                     {
                         my @rep_split = split /$repetitive_test2c/, $end_repetitive;
@@ -15321,9 +15309,6 @@ SKIP_CONFIRMED_NP:
 	
 LONGER_LAST_600_NP:
 
-				# The query window stays inside the contig. Moved back past the contig start (Bhutan Calanthe_mito_1, 0.3w:
-				# ~48 kb on a 24.6 kb contig), $last_600 was empty, blastn wrote 0-byte files ("Query is Empty!") and
-				# DB_RESULTS_NP below, which waits for a complete file, looped for ever.
 				if ($first_length_back_extra > 0 && $first_length_back_extra > length($read)-$first_length_back)
 				{
 					$first_length_back_extra = length($read)-$first_length_back;
