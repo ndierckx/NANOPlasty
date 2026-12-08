@@ -4,13 +4,19 @@ NANOPlasty is a de novo assembler for short circular genomes with long sequencin
 ## Contents
 
 - [Overview](#Overview)
+- [Cite](#Cite)
 - [Getting help](#Getting-help)
 - [Installation guide](#Installation-guide)
 - [How to run](#How-to-run)
 - [Demo](#Demo)
-- [Citation](#Citation)
 
-  
+
+## Cite
+
+Please cite the preprint of the core assembly method of NANOPlasty:
+
+<a href="https://www.biorxiv.org/content/10.1101/2025.08.08.669243v1.abstract">Dierckxsens N., et al. (2025)  Unlocking the full potential of Oxford Nanopore reads with NOVOLoci. <i>bioRxiv </i>, doi.org/10.1101/2025.08.08.669243<a>
+
 ## Getting help
 
 Any issues/requests/problems/comments that are not yet addressed on this page can be posted on [Github issues](https://github.com/ndierckx/NANOPlasty/issues) and I will try to reply the same day.
