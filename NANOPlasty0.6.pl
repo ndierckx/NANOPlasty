@@ -52,7 +52,7 @@ GetOptions (
 
 my $sequencing_depth_NP = '';
 my $sequencing_depth_PB = '';
-my $mito_plant_limit = "300000000000";
+my $mito_plant_limit = "250000000000";
 my $chloro_limit     = "900000000";
 my $mito_limit       = "900000000";
 my $restart_check = "";
@@ -414,7 +414,10 @@ my $mito_plant_check_min_id = 80;   # min identity (%) of an HSP to count in tha
 my $mito_plant_terminal_frac = 0.4;# min fraction of a terminal 5 kb window that must hit the mito db;
                                     # summed over all HSPs with overlapping stretches counted once
 my $mito_plant_check_option_ratio = 2;  # the terminal check runs at a split only when the largest option has at least
-my $mito_plant_max_length = 5000000;# mito_plant: hard cap on a contig's length (with the contigs it split off from)
+my $mito_plant_max_length = 5000000;# all modes (no Genome Range): hard cap on a contig's length (with the contigs it split off from)
+# chloro and mito: a start read longer than this + 5 kb is cut to this length from 5 kb in, so the seed holds no whole
+# circle (was the Genome Range minimum - 5 kb; 75 kb as the chain's plastome step used, 7 kb as a 12 kb minimum gave)
+my %start_read_max = ("chloro" => 75000, "mito" => 7000);
 my $seed_read_assembly_frac = 0.9;  # min merged fraction of that region already present in the raw
                                     # assembly for the read to be dropped (overlaps counted once)
 my $seed_read_assembly_flank = 2000;# bp added on each side of the seed match (seeds are < 2000 bp)
@@ -431,6 +434,9 @@ my $numt_depth_frac = 0.4;
 my $numt_check_len = 100000;
 my $numt_skip_len = 10000;
 my $numt_max_hit = 0.03;
+my $numt_circle_gap = 50000;        # a circle below 0.4x depth gets NUMT? when this many bp of it in one piece hit nothing in
+                                    # the mito db (results table). 1806 mito_22 atp6b, closed through nuclear DNA: 89 kb; real
+                                    # circles in the local runs: <= 26 kb (cucumber chr2), <= 3.2 kb below 0.4x
 my %numt_ref;                       # contig => [normal HIGH_SCORE_matches, normal LAST_1000_matches] (lists)
 my %numt_hist;                      # contig => counted rounds: [contig length, HIGH_SCORE_matches, LAST_1000_matches, low]
 my %numt_drop;                      # contig => [where the low stretch starts, where its next check starts]
@@ -441,6 +447,8 @@ my $numt_last1000 = "";             # LAST_1000_matches of the round being assem
 my %split_child_reads;
 my %split_child_share;
 my %split_child_mother;
+my %split_round1_replaced;
+my %split_round1_child;
 # Merge step: raw contig => why it is not in the final assembly ("inside <contig>", ...), for the results table
 my %merge_left_out;
 # --- overlap stops ------------------------------------------------------------------------------
@@ -462,7 +470,7 @@ undef %rejected_read_ids;
 
 #Read the config file----------------------------------------------------------------------------------------------
 
-open(CONFIG, $config) or die "Error:Can't open the configuration file, please check the manual!\n\nUsage: perl NANOPlasty0.5.pl -c config.txt\n";
+open(CONFIG, $config) or die "Error:Can't open the configuration file, please check the manual!\n\nUsage: perl NANOPlasty0.7.pl -c config.txt\n";
 
 while (my $line = <CONFIG>)
 {
@@ -524,6 +532,7 @@ while (my $line = <CONFIG>)
             }
         }    
     }
+    # Genome Range: read (a batch file has a line for it) but not used, no mode has a size range any more
     if ($line =~ m/.*Genome Range\s+\=\s+(.*?)(Save assembled reads.*)*$/)
     {
         $genome_range = $1;
@@ -779,13 +788,9 @@ if ($variance_detection eq "no")
 }
 $project =~ tr/: /__/;
 my $project0 = $project;
-my $genome_range_low0 = $genome_range_low;
-my $genome_range_high0 = $genome_range_high;   
 if ($type eq "mito_plant" && $chloro_file eq "")
 {
     $project .= "_chloro";  
-    $genome_range_low = '80000';
-    $genome_range_high = '240000';   
 }
 else
 {
@@ -939,7 +944,7 @@ else
 
 print "\n\n-----------------------------------------------";
 print "\nNANOPlasty\n";
-print "Version 0.5\n";
+print "Version 0.7\n";
 print "Author: Nicolas Dierckxsens, (c) 2026\n";
 print "-----------------------------------------------\n\n";
 
@@ -948,7 +953,6 @@ print "Project:\n";
 print "-----------------------\n";
 print "Project name          = ".$project."\n";
 print "Type                  = ".$type."\n";
-print "Genome Range          = ".$genome_range."\n";
 print "Save assembled reads  = ".$save_reads."\n";
 print "Seed Input            = ".$seed_input0."\n";
 print "Extend seed directly  = ".$extend_seed_directly."\n";
@@ -974,7 +978,7 @@ print "Use full dataset      = ".$full_dataset_PB."\n\n";
 
 print OUTPUT4 "\n\n-----------------------------------------------";
 print OUTPUT4 "\nNANOPlasty\n";
-print OUTPUT4 "Version 0.5\n";
+print OUTPUT4 "Version 0.7\n";
 print OUTPUT4 "Author: Nicolas Dierckxsens, (c) 2026\n";
 print OUTPUT4 "-----------------------------------------------\n\n";
 
@@ -983,7 +987,6 @@ print OUTPUT4 "Project:\n";
 print OUTPUT4 "-----------------------\n";
 print OUTPUT4 "Project name          = ".$project."\n";
 print OUTPUT4 "Type                  = ".$type."\n";
-print OUTPUT4 "Genome Range          = ".$genome_range."\n";
 print OUTPUT4 "Save assembled reads  = ".$save_reads."\n";
 print OUTPUT4 "Seed Input            = ".$seed_input0."\n";
 print OUTPUT4 "Extend seed directly  = ".$extend_seed_directly."\n";
@@ -1065,7 +1068,7 @@ if ($type eq "mito_plant" && $extend_seed_directly ne "")
     die "\n'Extend seed directly' cannot be used when 'Type' is 'mito_plant', the built-in mito seeds need the seed-read search, please check the configuration file!\n";
 }
 
-my $USAGE = "\nUsage: perl NANOPlasty0.3.pl -c config_example.txt";
+my $USAGE = "\nUsage: perl NANOPlasty0.7.pl -c config_example.txt";
 
 if (($NP_reads ne "" || $input_reads_DB_folder_NP ne "") && ($PB_reads ne "" || $input_reads_DB_folder_PB ne ""))
 {
@@ -4284,9 +4287,9 @@ DB_RESULTS_SEED1:
                                         $seed_input_read_tmp2 = substr $seed_input_read_tmp, $f_tmp, $read_pos_start_tmp-$f_tmp+1000;
                                     }
                                 }
-                                elsif ($type ne "mito_plant" && length($seed_input_read_tmp) > $genome_range_low && $genome_range_low > 6500)
+                                elsif ($type ne "mito_plant" && exists($start_read_max{$type}) && length($seed_input_read_tmp) > $start_read_max{$type}+5000)
                                 {
-                                    $seed_input_read_tmp2 = substr $seed_input_read_tmp, 5000, $genome_range_low-5000;
+                                    $seed_input_read_tmp2 = substr $seed_input_read_tmp, 5000, $start_read_max{$type};
                                 }
                                 else
                                 {
@@ -4590,9 +4593,9 @@ RAS_BACKUP_READ:
                             ($seed_input_read_tmp) = start_read_fold_part($seed_input_read_tmp, $id_tmp, $read_pos_start_tmp, $read_pos_end_tmp, $best_start_tmp, $best_end_tmp, \%start_read_fold, $TMP_directory."start_read_fold_".$id_tmp);
                         }
                         my $seed_input_read_tmp2 = "";
-                        if ($type ne "mito_plant" && length($seed_input_read_tmp) > $genome_range_low && $genome_range_low > 6500)
+                        if ($type ne "mito_plant" && exists($start_read_max{$type}) && length($seed_input_read_tmp) > $start_read_max{$type}+5000)
                         {
-                            $seed_input_read_tmp2 = substr $seed_input_read_tmp, 5000, $genome_range_low-5000;
+                            $seed_input_read_tmp2 = substr $seed_input_read_tmp, 5000, $start_read_max{$type};
                         }
                         else
                         {
@@ -4709,9 +4712,9 @@ PM_BACKUP_READ:
                             ($seed_input_read_tmp) = start_read_fold_part($seed_input_read_tmp, $id_tmp, $read_pos_start_tmp, $read_pos_end_tmp, $best_start_tmp, $best_end_tmp, \%start_read_fold, $TMP_directory."start_read_fold_".$id_tmp);
                         }
                         my $seed_input_read_tmp2 = "";
-                        if ($type ne "mito_plant" && length($seed_input_read_tmp) > $genome_range_low && $genome_range_low > 6500)
+                        if ($type ne "mito_plant" && exists($start_read_max{$type}) && length($seed_input_read_tmp) > $start_read_max{$type}+5000)
                         {
-                            $seed_input_read_tmp2 = substr $seed_input_read_tmp, 5000, $genome_range_low-5000;
+                            $seed_input_read_tmp2 = substr $seed_input_read_tmp, 5000, $start_read_max{$type};
                         }
                         else
                         {
@@ -4899,6 +4902,7 @@ foreach my $seed_input_tmp2 (sort {$a <=> $b} keys %seeds_list_sorted)
     delete $depth_table_sum_NP{$id_of_seed};
     delete $depth_table_count_NP{$id_of_seed};
     delete $mito_plant_not_extended{$id_of_seed};
+    delete $split_round1_replaced{$id_of_seed};
     $seed{$id_of_seed} = $seed_input_tmp;
     $first_round_length{$id_of_seed} = length($seed_input_tmp);
     $position{$id_of_seed} = length($seed{$id_of_seed});
@@ -14052,7 +14056,19 @@ SCORE_BY_NUC_PB:     					foreach my $nuc_tmp41 (keys %score_by_nuc)
                     }
 SEP_HAP_END_PB:
 
-					if ($post_pattern_match eq "yes3" && $full_reset_PB eq "" && $find_haps_in_seed eq "" && $SNR_read_ahead eq "")
+					# As in the NP code (SPLIT_ROUND1): a split contig whose own reads (its first round only uses the reads of its branch)
+					# split again gets no full reset. It is replaced by one new split contig per group of reads, as further splits of the
+					# contig it split from, with its start sequence (a 3-way split); it is dropped at END1.
+					my $split_round1_PB = "";
+					if ($y eq "1" && exists($split_contigs_reads2{$id}) && exists($split_child_mother{$id})
+						&& $post_pattern_match eq "yes3" && $full_reset_PB eq "" && $find_haps_in_seed eq "" && $SNR_read_ahead eq ""
+						&& $total_nuc_count > 8 && keys %split_patterns_final_score > 1 && $first_back_assembly eq ""
+						&& (grep { scalar(keys %{$split_patterns_final_score{$_}}) > 0.16*$total_nuc_count } keys %split_patterns_final_score) > 1)
+					{
+						$split_round1_PB = "yes";
+						print {$filehandle{$seed_id2}} $best_extension." SPLIT_ROUND1\n";
+					}
+					if ($split_round1_PB eq "" && $post_pattern_match eq "yes3" && $full_reset_PB eq "" && $find_haps_in_seed eq "" && $SNR_read_ahead eq "")
                     {
                         delete $exclude_reads_PB{$id};
 						#delete $save_alignment_data_PB{$id};
@@ -14065,7 +14081,7 @@ SEP_HAP_END_PB:
 						$y{$id} = $y;
 						goto FULL_RESET;
                     }
-					elsif ($post_pattern_match eq "yes3" && $SNR_read_ahead eq "" && ($N_resolved > length($best_extension)*0.01 || $N_resolved > 5) && $trace_back_check eq "" && $post_pattern_match_count > 2 && $find_haps_in_seed eq "")
+					elsif ($split_round1_PB eq "yes" || ($post_pattern_match eq "yes3" && $SNR_read_ahead eq "" && ($N_resolved > length($best_extension)*0.01 || $N_resolved > 5) && $trace_back_check eq "" && $post_pattern_match_count > 2 && $find_haps_in_seed eq ""))
                     {					
 						print {$filehandle{$seed_id2}} $best_extension." LAST_EXTENSION_PB\n";
 						$unresolvable_PB = "yes";
@@ -14073,6 +14089,9 @@ SEP_HAP_END_PB:
 						if ($total_nuc_count > 8 && keys %split_patterns_final_score > 1 && $first_back_assembly eq "")
 						{
 							my $new_contig_seed = substr $read, -$lowest_longest_match, $lowest_longest_match;
+							# 3-way split (SPLIT_ROUND1): the new split contigs are splits of this contig's mother, next to this contig
+							my $split_parent_tmp = $id;
+							$split_parent_tmp = $split_child_mother{$id} if ($split_round1_PB eq "yes");
 							
 							foreach my $nuc_tmp17 (sort {$a <=> $b} keys %split_patterns_final_score)
 							{
@@ -14084,27 +14103,44 @@ SEP_HAP_END_PB:
 									$split_contigs_num{$contig_number} = undef;
 									# Reads of this branch at the split (order of the split contigs, range maximum; END1), and the
 									# normal depth of the contig it splits from for the NUMT stop (its last 20 rounds of each count)
-									$split_child_reads{$id."c".$contig_number} = $count_ranks_tmp;
-									$split_child_share{$id."c".$contig_number} = $total_nuc_count > 0 ? $count_ranks_tmp/$total_nuc_count : 1;
-									$split_child_mother{$id."c".$contig_number} = $id;
+									$split_child_reads{$split_parent_tmp."c".$contig_number} = $count_ranks_tmp;
+									$split_child_share{$split_parent_tmp."c".$contig_number} = $total_nuc_count > 0 ? $count_ranks_tmp/$total_nuc_count : 1;
+									$split_child_mother{$split_parent_tmp."c".$contig_number} = $split_parent_tmp;
 									# Build_tree: the split contig carries on from the contig it split off from, as in the NP split (~27082). The PB
 									# split never set it, so Build_tree found no path and PB runs wrote no options (Arabidopsis HiFi, benchmark HiFi plastomes).
-									if ($check_start_seq eq "")
+									if ($split_round1_PB eq "yes")
 									{
-										$tree{$id."b"}{$id."c".$contig_number} = undef;
+										# linked from the contigs that link to this contig (dropped at END1); its share of the reads at its own split
+										my $linked_tmp = "";
+										foreach my $tree_node_tmp (keys %tree)
+										{
+											if ($tree_node_tmp ne $id && exists($tree{$tree_node_tmp}{$id}))
+											{
+												$tree{$tree_node_tmp}{$split_parent_tmp."c".$contig_number} = undef;
+												$linked_tmp = "yes";
+											}
+										}
+										$tree{$split_parent_tmp}{$split_parent_tmp."c".$contig_number} = undef if ($linked_tmp eq "");
+										$split_child_share{$split_parent_tmp."c".$contig_number} *= $split_child_share{$id} if (exists($split_child_share{$id}));
+										push @{$split_round1_replaced{$id}}, $split_parent_tmp."c".$contig_number;
+										$split_round1_child{$split_parent_tmp."c".$contig_number} = undef;
+									}
+									elsif ($check_start_seq eq "")
+									{
+										$tree{$id."b"}{$split_parent_tmp."c".$contig_number} = undef;
 									}
 									else
 									{
-										$tree{$id}{$id."c".$contig_number} = undef;
+										$tree{$id}{$split_parent_tmp."c".$contig_number} = undef;
 									}
-									delete $numt_ref{$id."c".$contig_number};
+									delete $numt_ref{$split_parent_tmp."c".$contig_number};
 									if (exists($numt_ref{$id}))
 									{
 										foreach my $k (0, 1)
 										{
 											my @numt_values_tmp = @{$numt_ref{$id}[$k]};
 											@numt_values_tmp = @numt_values_tmp[-20..-1] if (@numt_values_tmp > 20);
-											$numt_ref{$id."c".$contig_number}[$k] = [@numt_values_tmp];
+											$numt_ref{$split_parent_tmp."c".$contig_number}[$k] = [@numt_values_tmp];
 										}
 									}
 									foreach my $rank_tmp13 (keys %{$split_patterns_final_score{$nuc_tmp17}})
@@ -14116,11 +14152,11 @@ SEP_HAP_END_PB:
 											
 											if (exists($reverse_list{$id_tmpi}))
 											{
-												$split_contigs_reads{$contig_number}{$id}{$new_contig_seed}{$nuc_tmp17}{$id_tmpi} = "yes";
+												$split_contigs_reads{$contig_number}{$split_parent_tmp}{$new_contig_seed}{$nuc_tmp17}{$id_tmpi} = "yes";
 											}
 											else
 											{
-												$split_contigs_reads{$contig_number}{$id}{$new_contig_seed}{$nuc_tmp17}{$id_tmpi} = "no";
+												$split_contigs_reads{$contig_number}{$split_parent_tmp}{$new_contig_seed}{$nuc_tmp17}{$id_tmpi} = "no";
 											}
 										}
 									}
@@ -14129,7 +14165,7 @@ SEP_HAP_END_PB:
 										if ($pos_tmp5 > $position-$lowest_longest_match)
 										{
 											my $pos_tmp5_new = $pos_tmp5+$lowest_longest_match-$position;
-											$split_positions{$id."c".$contig_number}{$pos_tmp5_new} = $split_positions{$id}{$pos_tmp5};
+											$split_positions{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $split_positions{$id}{$pos_tmp5};
 										}
 									}
 									foreach my $pos_tmp5 (sort {$a <=> $b} keys %{$split_positions_DUP{$id}})
@@ -14137,8 +14173,8 @@ SEP_HAP_END_PB:
 										if ($pos_tmp5 > $position-$lowest_longest_match)
 										{
 											my $pos_tmp5_new = $pos_tmp5+$lowest_longest_match-$position;
-											$split_positions_DUP{$id."c".$contig_number}{$pos_tmp5_new} = $split_positions_DUP{$id}{$pos_tmp5};
-											$split_positions_DUP2{$id."c".$contig_number}{$pos_tmp5_new} = $split_positions_DUP2{$id}{$pos_tmp5};
+											$split_positions_DUP{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $split_positions_DUP{$id}{$pos_tmp5};
+											$split_positions_DUP2{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $split_positions_DUP2{$id}{$pos_tmp5};
 										}
 									}
 									foreach my $pos_tmp5 (sort {$a <=> $b} keys %{$split_positions_VIP{$id}})
@@ -14146,7 +14182,7 @@ SEP_HAP_END_PB:
 										if ($pos_tmp5 > $position-$lowest_longest_match)
 										{
 											my $pos_tmp5_new = $pos_tmp5+$lowest_longest_match-$position;
-											$split_positions_VIP{$id."c".$contig_number}{$pos_tmp5_new} = $split_positions_VIP{$id}{$pos_tmp5};
+											$split_positions_VIP{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $split_positions_VIP{$id}{$pos_tmp5};
 										}
 									}
 									foreach my $pos_tmp5 (sort {$a <=> $b} keys %{$trace_back_split_NP{$id}})
@@ -14154,7 +14190,7 @@ SEP_HAP_END_PB:
 										if ($pos_tmp5 > $position-$lowest_longest_match)
 										{
 											my $pos_tmp5_new = $pos_tmp5+$lowest_longest_match-$position;
-											$trace_back_split_NP{$id."c".$contig_number}{$pos_tmp5_new} = $trace_back_split_NP{$id}{$pos_tmp5};
+											$trace_back_split_NP{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $trace_back_split_NP{$id}{$pos_tmp5};
 										}
 									}
 								}	
@@ -14880,9 +14916,12 @@ END_PB:
 						my %extensions2_tmp_split;
 						undef %extensions2_tmp_split;
 						print {$filehandle{$seed_id2}} $contig_number_tmp." CONTIG_NUM\n";
+						# the contig the split contig is queued under: this contig, or its mother after a 3-way split (SPLIT_ROUND1)
+						my $split_parent_tmp0 = $id;
 						
 						foreach my $id_tmp0 (keys %{$split_contigs_reads{$contig_number_tmp}})
 						{
+							$split_parent_tmp0 = $id_tmp0;
 							foreach my $new_contig_seed_tmp (keys %{$split_contigs_reads{$contig_number_tmp}{$id_tmp0}})
 							{
 								$new_contig_seed = $new_contig_seed_tmp;
@@ -15028,15 +15067,15 @@ POST_ERROR_CORR_PB: 	while ($pos_assem_tmp > $position-$pos_assem_tmp2)
 						{
 							foreach my $id_tmp15 (keys %extensions2_tmp_split)
 							{
-								$split_contigs_reads{$contig_number_tmp}{$id}{$new_contig_seed}{$new_nuc_original}{$id_tmp15} = $extensions2_tmp_split{$id_tmp15};
+								$split_contigs_reads{$contig_number_tmp}{$split_parent_tmp0}{$new_contig_seed}{$new_nuc_original}{$id_tmp15} = $extensions2_tmp_split{$id_tmp15};
 							}
-							delete $split_contigs_reads{$contig_number_tmp}{$id}{$new_contig_seed_original}{$new_nuc_original};
+							delete $split_contigs_reads{$contig_number_tmp}{$split_parent_tmp0}{$new_contig_seed_original}{$new_nuc_original};
 							$count_tmp++;
 						}
 						if ($count_tmp > 1)
 						{
-							delete $split_contigs_reads{$contig_number_tmp}{$id}{$new_contig_seed_original};
-							delete $split_contigs_reads{$contig_number_tmp-1}{$id}{$new_contig_seed_original};
+							delete $split_contigs_reads{$contig_number_tmp}{$split_parent_tmp0}{$new_contig_seed_original};
+							delete $split_contigs_reads{$contig_number_tmp-1}{$split_parent_tmp0}{$new_contig_seed_original};
 						}
 						
 						my $output_file31  = $TMP_directory."Sequence_new_contig_".$id.".fasta";			
@@ -15076,12 +15115,19 @@ NEXT_SEED_ACCEPT0:
 									{
 										my @line_tmp = split /\t/, $line_tmp;
 										my $accuracy_tmp = $line_tmp[2];
+										# after a 3-way split the seed is the end of the mother, already written, as is the start of
+										# its other split contigs (a PB split contig keeps its seed): those hits are not a contig break
+										my $round1_own_tmp = "";
+										if ($split_parent_tmp0 ne $id && ($line_tmp[1] eq $split_parent_tmp0 || $line_tmp[1] =~ m/^\Q$split_parent_tmp0\Ec\d+$/))
+										{
+											$round1_own_tmp = "yes";
+										}
 			
-										if ($accuracy_tmp > 99.9)
+										if ($accuracy_tmp > 99.9 && $round1_own_tmp eq "")
 										{
 											close SEED_TEST2;
 											print {$filehandle{$seed_id2}} $line_tmp." CONTIG_BREAK_MATCH\n";
-											delete $split_contigs_reads{$contig_number_tmp}{$id}{$new_contig_seed};
+											delete $split_contigs_reads{$contig_number_tmp}{$split_parent_tmp0}{$new_contig_seed};
 											goto NEXT_SEED_ACCEPT0b;
 										}  
 									}
@@ -26514,6 +26560,19 @@ SEP_HAP_END:
 							$count_options++;
 						}
 					}
+					# A split contig whose own reads (its first round only uses the reads of its branch) split again: no full reset,
+					# which brings back the reads of the other branch. It is replaced by one new split contig per group of reads, as
+					# further splits of the contig it split from, with its start sequence (a 3-way split); it is dropped at END1.
+					my $split_round1_NP = "";
+					if ($y eq "1" && exists($split_contigs_reads2{$id}) && exists($split_child_mother{$id})
+						&& $post_pattern_match eq "yes3" && $full_reset_NP eq "" && $find_haps_in_seed eq "" && ($SNR_read_ahead eq "" || $post_pattern_match_count > 4) && $NP_reads_support eq "" && $post_pattern_match_count > 2
+						&& $total_nuc_count > 8 && keys %split_patterns_final_score > 1 && $repetitive_detect2 eq "" && $first_back_assembly eq ""
+						&& (grep { scalar(keys %{$split_patterns_final_score{$_}}) > 0.16*$total_nuc_count } keys %split_patterns_final_score) > 1)
+					{
+						$split_round1_NP = "yes";
+						print {$filehandle{$seed_id2}} $best_extension." SPLIT_ROUND1\n";
+						goto SPLIT_ROUND1_NP;
+					}
 					if ($post_pattern_match eq "yes3" && $full_reset_NP eq "" && $find_haps_in_seed eq "" && ($SNR_read_ahead eq "" || $post_pattern_match_count > 4) && $NP_reads_support eq "" && $post_pattern_match_count > 2)
                     {
                         delete $exclude_reads_NP{$seed_id};
@@ -26791,8 +26850,8 @@ SEP_HAP_END:
 						print {$filehandle{$seed_id2}} $best_extension." EXT_FIRST_SPLIT_POS\n";
 						goto AFTER_NEXT_MAFFT;
 					}
-					
-					if ($unresolvable_NP eq "yes2" || ($post_pattern_match eq "yes3" && ($trace_back_check eq "" || $post_pattern_match_count > 7) && $post_pattern_match_count > 5 && $find_haps_in_seed eq "" && $PB_reads eq "" && $input_reads_DB_folder_PB eq "" && ($count_options > 1 || $local_pattern_matches2 > 10) && (length($best_extension) < 2000 || length($best_extension) < $length_extension*0.7) && ($SNR_read_ahead eq "" || $post_pattern_match_count > 10)))
+SPLIT_ROUND1_NP:
+					if ($split_round1_NP eq "yes" || $unresolvable_NP eq "yes2" || ($post_pattern_match eq "yes3" && ($trace_back_check eq "" || $post_pattern_match_count > 7) && $post_pattern_match_count > 5 && $find_haps_in_seed eq "" && $PB_reads eq "" && $input_reads_DB_folder_PB eq "" && ($count_options > 1 || $local_pattern_matches2 > 10) && (length($best_extension) < 2000 || length($best_extension) < $length_extension*0.7) && ($SNR_read_ahead eq "" || $post_pattern_match_count > 10)))
                     {					
 						print {$filehandle{$seed_id2}} $best_extension." LAST_EXTENSION\n";
 						$unresolvable_NP = "yes";					
@@ -26801,6 +26860,9 @@ SEP_HAP_END:
 						{						
 							my $gap_check = "";
 							$finished_reads_stop = "yes";
+							# 3-way split (SPLIT_ROUND1): the new split contigs are splits of this contig's mother, next to this contig
+							my $split_parent_tmp = $id;
+							$split_parent_tmp = $split_child_mother{$id} if ($split_round1_NP eq "yes");
 							foreach my $nuc_tmp17 (sort {$a <=> $b} keys %split_patterns_final_score)
 							{
 								my $count_ranks_tmp = keys %{$split_patterns_final_score{$nuc_tmp17}};
@@ -26842,29 +26904,45 @@ SEP_HAP_END:
                                     }
 									my $new_contig_seed = substr $read, -$second_length_tmp, $second_length_tmp;
 									$contig_number++;
-									$original_seed_length{$id."c".$contig_number} = length($new_contig_seed);
+									$original_seed_length{$split_parent_tmp."c".$contig_number} = length($new_contig_seed);
 									# Reads of this branch at the split (order of the split contigs, range maximum; END1), and the
 									# normal depth of the contig it splits from for the NUMT stop (its last 20 rounds of each count)
-									$split_child_reads{$id."c".$contig_number} = $count_ranks_tmp;
-									$split_child_share{$id."c".$contig_number} = $total_nuc_count > 0 ? $count_ranks_tmp/$total_nuc_count : 1;
-									$split_child_mother{$id."c".$contig_number} = $id;
-									delete $numt_ref{$id."c".$contig_number};
+									$split_child_reads{$split_parent_tmp."c".$contig_number} = $count_ranks_tmp;
+									$split_child_share{$split_parent_tmp."c".$contig_number} = $total_nuc_count > 0 ? $count_ranks_tmp/$total_nuc_count : 1;
+									$split_child_mother{$split_parent_tmp."c".$contig_number} = $split_parent_tmp;
+									delete $numt_ref{$split_parent_tmp."c".$contig_number};
 									if (exists($numt_ref{$id}))
 									{
 										foreach my $k (0, 1)
 										{
 											my @numt_values_tmp = @{$numt_ref{$id}[$k]};
 											@numt_values_tmp = @numt_values_tmp[-20..-1] if (@numt_values_tmp > 20);
-											$numt_ref{$id."c".$contig_number}[$k] = [@numt_values_tmp];
+											$numt_ref{$split_parent_tmp."c".$contig_number}[$k] = [@numt_values_tmp];
 										}
 									}
-									if ($check_start_seq eq "")
+									if ($split_round1_NP eq "yes")
 									{
-										$tree{$id."b"}{$id."c".$contig_number} = undef;
+										# linked from the contigs that link to this contig (dropped at END1); its share of the reads at its own split
+										my $linked_tmp = "";
+										foreach my $tree_node_tmp (keys %tree)
+										{
+											if ($tree_node_tmp ne $id && exists($tree{$tree_node_tmp}{$id}))
+											{
+												$tree{$tree_node_tmp}{$split_parent_tmp."c".$contig_number} = undef;
+												$linked_tmp = "yes";
+											}
+										}
+										$tree{$split_parent_tmp}{$split_parent_tmp."c".$contig_number} = undef if ($linked_tmp eq "");
+										$split_child_share{$split_parent_tmp."c".$contig_number} *= $split_child_share{$id} if (exists($split_child_share{$id}));
+										push @{$split_round1_replaced{$id}}, $split_parent_tmp."c".$contig_number;
+									}
+									elsif ($check_start_seq eq "")
+									{
+										$tree{$id."b"}{$split_parent_tmp."c".$contig_number} = undef;
 									}
 									else
 									{
-										$tree{$id}{$id."c".$contig_number} = undef;
+										$tree{$id}{$split_parent_tmp."c".$contig_number} = undef;
 									}
 									
 									if ($clipped_ext eq "yes")
@@ -26923,23 +27001,25 @@ SEP_HAP_END:
 												my $nuc_tmp15b = $nuc_tmp15;
 												$nuc_tmp15b =~ tr/actg/ACTG/;
 												
-												if ($nuc_tmp15b eq "-" && $pos_tmp13-$position-1 > 0)
+												# The SNP column is at $pos_tmp13-$position of the extension (its position was taken before its base was
+												# added). The base before it was replaced instead, so the split contig kept the N at its own split position.
+												if ($nuc_tmp15b eq "-" && $pos_tmp13-$position > 0 && $pos_tmp13-$position < length($best_extension_tmp))
 												{
-													substr $best_extension_tmp, $pos_tmp13-$position-1, 1, "";
+													substr $best_extension_tmp, $pos_tmp13-$position, 1, "";
 												}
-												elsif ($pos_tmp13-$position-1 > 0)
+												elsif ($pos_tmp13-$position > 0 && $pos_tmp13-$position < length($best_extension_tmp))
 												{
-													substr $best_extension_tmp, $pos_tmp13-$position-1, 1, $nuc_tmp15b;
+													substr $best_extension_tmp, $pos_tmp13-$position, 1, $nuc_tmp15b;
 													
 													if ($gap_check2 eq "" && $nuc_tmp15_check ne "")
 													{
 														my $pos_tmp5_new = length($new_contig_seed)+$pos_tmp13-$position;
 														my $read_end_tmpi = substr $best_extension_tmp, $pos_tmp13-$position-$overlap, $overlap;
 														print {$filehandle{$seed_id2}} $pos_tmp5_new." ".$nuc_tmp15b." NUC ".$read_end_tmpi." READ_END1\n";
-														$split_positions_DUP{$id."c".$contig_number}{$pos_tmp5_new} = $read_end_tmpi;
-														$split_positions_DUP2{$id."c".$contig_number}{$pos_tmp5_new} = $nuc_tmp15b;
-														$split_positions_VIP{$id."c".$contig_number}{$pos_tmp5_new} = $read_end_tmpi.",".$nuc_tmp15b;
-														$split_positions{$id."c".$contig_number}{$pos_tmp5_new} = $read_end_tmpi.",".$nuc_tmp15b;
+														$split_positions_DUP{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $read_end_tmpi;
+														$split_positions_DUP2{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $nuc_tmp15b;
+														$split_positions_VIP{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $read_end_tmpi.",".$nuc_tmp15b;
+														$split_positions{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $read_end_tmpi.",".$nuc_tmp15b;
 													}
 												}					
 											}
@@ -26955,10 +27035,10 @@ SEP_HAP_END:
 											my $pos_tmp5_new = length($new_contig_seed);
 											my $read_end_tmpi = substr $new_contig_seed, -$overlap-1, $overlap;
 											print {$filehandle{$seed_id2}} $pos_tmp5_new." ".$nuc_tmp17b." NUC ".$read_end_tmpi." READ_END2\n";
-											$split_positions_DUP{$id."c".$contig_number}{$pos_tmp5_new} = $read_end_tmpi;
-											$split_positions_DUP2{$id."c".$contig_number}{$pos_tmp5_new} = $nuc_tmp17b;
-											$split_positions_VIP{$id."c".$contig_number}{$pos_tmp5_new} = $read_end_tmpi.",".$nuc_tmp17b;
-											$split_positions{$id."c".$contig_number}{$pos_tmp5_new} = $read_end_tmpi.",".$nuc_tmp17b;
+											$split_positions_DUP{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $read_end_tmpi;
+											$split_positions_DUP2{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $nuc_tmp17b;
+											$split_positions_VIP{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $read_end_tmpi.",".$nuc_tmp17b;
+											$split_positions{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $read_end_tmpi.",".$nuc_tmp17b;
 										}
 									}
 									$split_contigs_NP = "yes";
@@ -26976,21 +27056,21 @@ SEP_HAP_END:
 											
 											if (exists($reverse_list{$id_tmpi}))
 											{
-												$split_contigs_reads{$contig_number}{$id}{$new_contig_seed}{$nuc_tmp17}{$id_tmpi} = "yes";
+												$split_contigs_reads{$contig_number}{$split_parent_tmp}{$new_contig_seed}{$nuc_tmp17}{$id_tmpi} = "yes";
 											}
 											else
 											{
-												$split_contigs_reads{$contig_number}{$id}{$new_contig_seed}{$nuc_tmp17}{$id_tmpi} = "no";
+												$split_contigs_reads{$contig_number}{$split_parent_tmp}{$new_contig_seed}{$nuc_tmp17}{$id_tmpi} = "no";
 											}
 										}
 									}
-									print {$filehandle{$seed_id2}} $id."c".$contig_number." NEW_ID\n";
+									print {$filehandle{$seed_id2}} $split_parent_tmp."c".$contig_number." NEW_ID\n";
 									foreach my $pos_tmp5 (sort {$a <=> $b} keys %{$split_positions{$id}})
 									{
 										if ($pos_tmp5 > $position-$second_length_tmp)
 										{
 											my $pos_tmp5_new = $pos_tmp5+$second_length_tmp-$position;
-											$split_positions{$id."c".$contig_number}{$pos_tmp5_new} = $split_positions{$id}{$pos_tmp5};
+											$split_positions{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $split_positions{$id}{$pos_tmp5};
 										}
 									}
 									foreach my $pos_tmp5 (sort {$a <=> $b} keys %{$split_positions_DUP{$id}})
@@ -26998,8 +27078,8 @@ SEP_HAP_END:
 										if ($pos_tmp5 > $position-$second_length_tmp)
 										{
 											my $pos_tmp5_new = $pos_tmp5+$second_length_tmp-$position;
-											$split_positions_DUP{$id."c".$contig_number}{$pos_tmp5_new} = $split_positions_DUP{$id}{$pos_tmp5};
-											$split_positions_DUP2{$id."c".$contig_number}{$pos_tmp5_new} = $split_positions_DUP2{$id}{$pos_tmp5};
+											$split_positions_DUP{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $split_positions_DUP{$id}{$pos_tmp5};
+											$split_positions_DUP2{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $split_positions_DUP2{$id}{$pos_tmp5};
 										}
 									}
 									foreach my $pos_tmp5 (sort {$a <=> $b} keys %{$split_positions_VIP{$id}})
@@ -27007,7 +27087,7 @@ SEP_HAP_END:
 										if ($pos_tmp5 > $position-$second_length_tmp)
 										{
 											my $pos_tmp5_new = $pos_tmp5+$second_length_tmp-$position;
-											$split_positions_VIP{$id."c".$contig_number}{$pos_tmp5_new} = $split_positions_VIP{$id}{$pos_tmp5};
+											$split_positions_VIP{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $split_positions_VIP{$id}{$pos_tmp5};
 										}
 									}
 									foreach my $pos_tmp5 (sort {$a <=> $b} keys %{$trace_back_split_NP{$id}})
@@ -27015,7 +27095,7 @@ SEP_HAP_END:
 										if ($pos_tmp5 > $position-$second_length_tmp)
 										{
 											my $pos_tmp5_new = $pos_tmp5+$second_length_tmp-$position;
-											$trace_back_split_NP{$id."c".$contig_number}{$pos_tmp5_new} = $trace_back_split_NP{$id}{$pos_tmp5};
+											$trace_back_split_NP{$split_parent_tmp."c".$contig_number}{$pos_tmp5_new} = $trace_back_split_NP{$id}{$pos_tmp5};
 										}
 									}
 								}	
@@ -28592,7 +28672,10 @@ AFTER_EXT:
 			{
 				$circle_below_range = "yes";
 			}
-			if (($circle_below_range eq "yes" || $check_circular eq "yes" || ($type ne "mito_plant" && $circle_new_tmp > $genome_range_low*0.95)) && $circular eq "yes")
+			# chloro and mito: no Genome Range, the closure is checked once the contig has 10 kb (chloro) or 5 kb (mito) of
+			# new sequence, at any length above it
+			my $circle_min_tmp = $type eq "chloro" ? 10000 : 5000;
+			if (($circle_below_range eq "yes" || $check_circular eq "yes" || ($type ne "mito_plant" && $circle_new_tmp > $circle_min_tmp)) && $circular eq "yes")
 			{
 				my $read_before_circle = $circle_below_range eq "yes" ? $read : "";
 				# the contig before any cut: the circle is a stretch of it ($circle_save on), see "closed in a repeat" below
@@ -28600,22 +28683,19 @@ AFTER_EXT:
 				print {$filehandle{$seed_id2}} length($read)." LENGTH_READ\n";
 				print {$filehandle{$seed_id2}} $original_seed_length{$id}." ORGI_LENGTH\n";
 
-				my $length_match_tmp = '50000';
-				if ($type eq "mito_plant" || $genome_range_low < 500000)
-				{
-					$length_match_tmp = '10000';
-				}
+				my $length_match_tmp = '10000';
 				if (length($read)-$original_seed_length{$id} < 25000)
 				{
 					$length_match_tmp = '6000';
 				}
 				if ($circle_below_range eq "yes")
 				{
-					# 20 kb, so the start anchors stay in view while a contig without a seed runs the 10 kb along its start;
-					# the end window has to stay clear of the start anchors (30-175 bp after the seed)
+					# 20 kb, so the start anchors stay in view while a contig without a seed runs the 10 kb along its start
 					$length_match_tmp = 20000;
-					$length_match_tmp = int(($circle_new_tmp-200)/2) if ($length_match_tmp > int(($circle_new_tmp-200)/2));
 				}
+				# the end window has to stay clear of the start anchors (30-175 bp after the seed): on a short contig a longer
+				# window holds the start itself, which then matches as a closure (a circle of nothing)
+				$length_match_tmp = int(($circle_new_tmp-200)/2) if ($length_match_tmp > int(($circle_new_tmp-200)/2));
 				my $start_seq = substr $read, $original_seed_length{$id}, $length_match_tmp;
 				my $start_seq1 = substr $read, $original_seed_length{$id}+30, 25;
 				my $start_seq2 = substr $read, $original_seed_length{$id}+100, 25;
@@ -28964,7 +29044,7 @@ AFTER_EXT:
 				$assembly_finished = "yes";
 				if ($type eq "mito_plant")
 				{
-					# Reaching $genome_range_low is not a reason to stop here. The real size of a
+					# Reaching a minimum size is not a reason to stop here. The real size of a
 					# plant mitogenome is hard to estimate up front and the genome is often present
 					# as several circular molecules, so every remaining seed still has to be tried
 					# even when this circle is already above the minimum size. The seed and seed-read
@@ -29082,7 +29162,7 @@ AFTER_EXT:
 			{
 				$prev_length_tmp = $assembly_length_prev{$id};
 			}
-			my $length_max_tmp = $type eq "mito_plant" ? $mito_plant_max_length : $genome_range_high+35000;
+			my $length_max_tmp = $mito_plant_max_length;
 			if ((length($read)+$prev_length_tmp > $length_max_tmp))
 			{
 				$assembly_finished = "yes";
@@ -29407,12 +29487,23 @@ LOWER_DD:
 				# once the seed is cut off. It was written as a 0 bp record, and its empty start sequence then matched every
 				# later extension, so each split contig after it stopped in its first round. It is dropped instead, and so
 				# are its branches in the tree: the link from the contig it split from, its END flags and its own splits.
-				if (length($read) > 1500 && $first_back_assembly eq "" && $original_seed_length{$id} >= length($read) && $circle ne "yes")
+				# A split contig replaced by a 3-way split in its first round (SPLIT_ROUND1) is dropped the same way.
+				if ((exists($split_round1_replaced{$id}) && $circle ne "yes") || (length($read) > 1500 && $first_back_assembly eq "" && $original_seed_length{$id} >= length($read) && $circle ne "yes"))
 				{
 					print {$filehandle{$seed_id2}} $original_seed_length{$id} ." ORGI_SEED_LENGTH\n";
-					print {$filehandle{$seed_id2}} "\nEMPTY_CONTIG, nothing assembled past the seed, contig dropped\n\n";
-					print OUTPUT4 "\n".$id.": nothing assembled past the seed -> no contig\n";
-					print "\n".$id.": nothing assembled past the seed -> no contig\n";
+					if (exists($split_round1_replaced{$id}))
+					{
+						my $note_tmp = $id.": its reads split again in its first round -> replaced by ".join(", ", @{$split_round1_replaced{$id}})." (splits of ".$split_child_mother{$id}.")";
+						print {$filehandle{$seed_id2}} "\nEMPTY_CONTIG, replaced by the contigs of its 3-way split, contig dropped\n\n";
+						print OUTPUT4 "\n".$note_tmp."\n";
+						print "\n".$note_tmp."\n";
+					}
+					else
+					{
+						print {$filehandle{$seed_id2}} "\nEMPTY_CONTIG, nothing assembled past the seed, contig dropped\n\n";
+						print OUTPUT4 "\n".$id.": nothing assembled past the seed -> no contig\n";
+						print "\n".$id.": nothing assembled past the seed -> no contig\n";
+					}
 					foreach my $tree_node_tmp (keys %tree)
 					{
 						delete $tree{$tree_node_tmp}{$id};
@@ -29496,7 +29587,7 @@ LOWER_DD:
 						$final_assembly_file_check = "yes";
 					}
 
-					if ($first_back_assembly ne "" || $circle eq "yes" || length($read)-$original_seed_length{$id} > ($type eq "mito_plant" ? $mito_plant_max_length : $genome_range_high) || $check_start_seq eq "yes" || $mito_plant_gene_max ne "")
+					if ($first_back_assembly ne "" || $circle eq "yes" || length($read)-$original_seed_length{$id} > $mito_plant_max_length || $check_start_seq eq "yes" || $mito_plant_gene_max ne "")
 					{
 						print OUTPUT_FINAL ">".$id."\n";
 					}
@@ -29510,7 +29601,7 @@ LOWER_DD:
 						$m += 150;
 						print OUTPUT7 $value_ref2b."\n";
 
-						if (($first_back_assembly ne "" || $circle eq "yes" || length($read)-$original_seed_length{$id} > ($type eq "mito_plant" ? $mito_plant_max_length : $genome_range_high) || $check_start_seq eq "yes" || $mito_plant_gene_max ne "") && $circle_raw_tmp eq "")
+						if (($first_back_assembly ne "" || $circle eq "yes" || length($read)-$original_seed_length{$id} > $mito_plant_max_length || $check_start_seq eq "yes" || $mito_plant_gene_max ne "") && $circle_raw_tmp eq "")
 						{
 							print OUTPUT_FINAL $value_ref2b."\n";
 						}
@@ -30136,6 +30227,11 @@ NEXT_SEED_ACCEPTb:
 										}
 									}
 		
+									# a PB contig of a 3-way split (SPLIT_ROUND1) starts like the other split contigs of its mother (a PB split contig keeps its seed)
+									if (exists($split_round1_child{$id_tmp."c".$contig_number_tmp}) && $id_tmpi =~ m/^\Q$id_tmp\Ec\d+$/)
+									{
+										$end_check = "yes";
+									}
 									if ($id_tmpi ne $id_tmp5 && $id_tmpi ne $id_tmpi2 && $id_tmpib ne $id_tmpi2b && $id_tmpi2b ne $id_tmpi && $end_check eq "")
 									{
 										close SEED_TESTb;
@@ -32622,6 +32718,52 @@ sub numt_check
 	return (0, 0, "failed") if ($rc_tmp != 0);
 	return (pp_covered_len(\@iv_tmp), $last_tmp, "ok");
 }
+sub numt_circle_gap
+{
+	# NUMT? of a circle (results table): BLAST it against the mito db as numt_check does and return the longest stretch
+	# without an HSP of at least $min_id_tmp %, across the junction of its ends too; undef when BLAST failed.
+	my ($seq_tmp, $db_tmp, $min_id_tmp, $prefix_tmp) = @_;
+	my $len_tmp = length($seq_tmp);
+	return undef if ($len_tmp == 0);
+	my $query_tmp = $prefix_tmp.".fasta";
+	my $out_tmp = $prefix_tmp.".txt";
+	open(my $fh_tmp, ">", $query_tmp) or return undef;
+	print $fh_tmp ">circle\n".$seq_tmp."\n";
+	close $fh_tmp;
+	my $rc_tmp = system("blastn -task dc-megablast -query ".$query_tmp." -db ".$db_tmp." -out ".$out_tmp." -outfmt \"6 qstart qend pident\" -evalue 1e-6 -max_target_seqs 50 -dust no");
+	my @iv_tmp;
+	if ($rc_tmp == 0 && open(my $res_tmp, "<", $out_tmp))
+	{
+		while (my $line_tmp = <$res_tmp>)
+		{
+			chomp($line_tmp);
+			my ($start_tmp, $end_tmp, $pid_tmp) = split /\t/, $line_tmp;
+			next unless (defined($pid_tmp) && $pid_tmp >= $min_id_tmp);
+			push @iv_tmp, [($start_tmp < $end_tmp ? ($start_tmp, $end_tmp) : ($end_tmp, $start_tmp))];
+		}
+		close $res_tmp;
+	}
+	else
+	{
+		$rc_tmp = 1;
+	}
+	unlink $query_tmp;
+	unlink $out_tmp;
+	return undef if ($rc_tmp != 0);
+	return $len_tmp if (@iv_tmp == 0);
+	@iv_tmp = sort { $a->[0] <=> $b->[0] } @iv_tmp;
+	my $gap_tmp = 0;
+	my $end_tmp = $iv_tmp[0][1];
+	foreach my $iv (@iv_tmp[1..$#iv_tmp])
+	{
+		$gap_tmp = $iv->[0]-$end_tmp-1 if ($iv->[0]-$end_tmp-1 > $gap_tmp);
+		$end_tmp = $iv->[1] if ($iv->[1] > $end_tmp);
+	}
+	# the stretch after the last hit goes on at the start of the circle
+	my $wrap_tmp = $len_tmp-$end_tmp+$iv_tmp[0][0]-1;
+	$gap_tmp = $wrap_tmp if ($wrap_tmp > $gap_tmp);
+	return $gap_tmp;
+}
 sub keep_majority_split_contigs
 {
 	# Range maximum (mito_plant): the split contigs waiting in $queue_ref (%split_contigs_reads) are kept when their branch
@@ -32930,6 +33072,95 @@ sub plastome_snp_near_end
 	}
 	return $count_tmp;
 }
+sub plastome_isomer_class
+{
+	# chloro, for rank_option_files: which plastome isomer each sequence is (key => sequence). 0: the one most GenBank
+	# plastomes have, psbA and ndhF on the same strand (48 of the 59 angiosperm RefSeq plastomes of chloro_genes.fasta),
+	# or, when ndhF is twice (in the inverted repeats) or missing, psbA and ccsA on opposite strands; 2: the other one
+	# (the small single-copy region the other way round); 1: not known (psbA twice or missing, no ndhF or ccsA once, no
+	# gene file). The copies of these three genes of all species of resources/chloro_genes.fasta, dc-megablast; a gene's
+	# strand is that of its best hit over >= 50 % of a copy, when all such hits are at that place.
+	my ($seqs_ref, $tmp_dir) = @_;
+	my %class_tmp = map { $_ => 1 } keys %$seqs_ref;
+	my $gene_file_tmp = "";
+	foreach my $file_tmp ($RealBin."/resources/chloro_genes.fasta", $RealBin."/../share/nanoplasty/resources/chloro_genes.fasta")
+	{
+		if (-s $file_tmp)
+		{
+			$gene_file_tmp = $file_tmp;
+			last;
+		}
+	}
+	return %class_tmp if ($gene_file_tmp eq "" || keys %$seqs_ref == 0);
+	my $query_tmp = $tmp_dir."isomer_genes.fasta";
+	my $subject_tmp = $tmp_dir."isomer_options.fasta";
+	my $out_tmp = $tmp_dir."isomer_blast.txt";
+	open(my $fg_tmp, "<", $gene_file_tmp) or return %class_tmp;
+	open(my $fq_tmp, ">", $query_tmp) or return %class_tmp;
+	my $keep_tmp = "";
+	while (my $line_tmp = <$fg_tmp>)
+	{
+		$keep_tmp = ($line_tmp =~ m/^>(?:psbA|ndhF|ccsA)_/) ? "yes" : "" if (substr($line_tmp, 0, 1) eq ">");
+		print $fq_tmp $line_tmp if ($keep_tmp ne "");
+	}
+	close $fg_tmp;
+	close $fq_tmp;
+	open(my $fs_tmp, ">", $subject_tmp) or return %class_tmp;
+	my %key_of_tmp;
+	my $n_tmp = 0;
+	foreach my $key_tmp (sort keys %$seqs_ref)
+	{
+		$n_tmp++;
+		$key_of_tmp{"S".$n_tmp} = $key_tmp;
+		print $fs_tmp ">S".$n_tmp."\n".$seqs_ref->{$key_tmp}."\n";
+	}
+	close $fs_tmp;
+	system("blastn -task dc-megablast -query ".$query_tmp." -subject ".$subject_tmp." -out ".$out_tmp." -outfmt \"6 qseqid sseqid sstart send bitscore length qlen\" -evalue 1e-20 -dust no 2>/dev/null");
+	my %hits_tmp;
+	if (open(my $fo_tmp, "<", $out_tmp))
+	{
+		while (my $line_tmp = <$fo_tmp>)
+		{
+			chomp($line_tmp);
+			my ($qid_tmp, $sid_tmp, $ss_tmp, $se_tmp, $bits_tmp, $len_tmp, $qlen_tmp) = split /\t/, $line_tmp;
+			next unless (defined($qlen_tmp) && $len_tmp >= 0.5*$qlen_tmp);
+			my ($gene_tmp) = $qid_tmp =~ m/^([^_]+)_/;
+			next unless (defined($gene_tmp));
+			push @{$hits_tmp{$sid_tmp}{$gene_tmp}}, [$bits_tmp, ($ss_tmp < $se_tmp ? 1 : -1), ($ss_tmp < $se_tmp ? ($ss_tmp, $se_tmp) : ($se_tmp, $ss_tmp))];
+		}
+		close $fo_tmp;
+	}
+	unlink $query_tmp, $subject_tmp, $out_tmp;
+	# The strand of a gene: that of its best hit, when all its hits are at that place (a gene twice, in the inverted
+	# repeats, has no strand to compare)
+	my $strand_of_tmp = sub
+	{
+		my ($hits_ref) = @_;
+		return 0 unless (defined($hits_ref) && @$hits_ref > 0);
+		my @sorted_tmp = sort { $b->[0] <=> $a->[0] } @$hits_ref;
+		foreach my $hit_tmp (@sorted_tmp)
+		{
+			return 0 if ($hit_tmp->[3] < $sorted_tmp[0][2] || $hit_tmp->[2] > $sorted_tmp[0][3]);
+		}
+		return $sorted_tmp[0][1];
+	};
+	foreach my $sid_tmp (keys %key_of_tmp)
+	{
+		my $psba_tmp = $strand_of_tmp->($hits_tmp{$sid_tmp}{"psbA"});
+		my $ndhf_tmp = $strand_of_tmp->($hits_tmp{$sid_tmp}{"ndhF"});
+		my $ccsa_tmp = $strand_of_tmp->($hits_tmp{$sid_tmp}{"ccsA"});
+		next if ($psba_tmp == 0);
+		if ($ndhf_tmp != 0)
+		{
+			$class_tmp{$key_of_tmp{$sid_tmp}} = ($psba_tmp == $ndhf_tmp) ? 0 : 2;
+		}
+		elsif ($ccsa_tmp != 0)
+		{
+			$class_tmp{$key_of_tmp{$sid_tmp}} = ($psba_tmp != $ccsa_tmp) ? 0 : 2;
+		}
+	}
+	return %class_tmp;
+}
 sub rank_option_files
 {
 	my ($paths_ref, $files_ref, $circle_ref, $final_file, $file_base, $tmp_dir) = @_;
@@ -32940,8 +33171,13 @@ sub rank_option_files
 		next unless (-s $file_tmp && $file_tmp =~ m/_option_\d+\.fasta$/);
 		my ($pct_tmp, $dup_tmp) = final_seq_stats($file_tmp, $final_file, $tmp_dir."option_rank_".$order_tmp);
 		my $length_tmp = 0;
-		$length_tmp += $_->[1] foreach (fasta_seq_lengths($file_tmp));
-		push @items_tmp, {"file" => $file_tmp, "order" => $order_tmp, "pct" => $pct_tmp, "dup" => $dup_tmp, "length" => $length_tmp};
+		my $n_count_tmp = 0;
+		foreach my $seq_len_tmp (fasta_seq_lengths($file_tmp))
+		{
+			$length_tmp += $seq_len_tmp->[1];
+			$n_count_tmp += $seq_len_tmp->[2];
+		}
+		push @items_tmp, {"file" => $file_tmp, "order" => $order_tmp, "pct" => $pct_tmp, "dup" => $dup_tmp, "length" => $length_tmp, "n" => $n_count_tmp};
 		$order_tmp++;
 	}
 	foreach my $path_tmp (@$paths_ref)
@@ -32952,7 +33188,7 @@ sub rank_option_files
 		close $fh_tmp;
 		my ($pct_tmp, $dup_tmp) = final_seq_stats($file_tmp, $final_file, $tmp_dir."option_rank_".$order_tmp);
 		unlink $file_tmp;
-		push @items_tmp, {"path" => $path_tmp, "order" => $order_tmp, "pct" => $pct_tmp, "dup" => $dup_tmp, "length" => length($path_tmp->[0])};
+		push @items_tmp, {"path" => $path_tmp, "order" => $order_tmp, "pct" => $pct_tmp, "dup" => $dup_tmp, "length" => length($path_tmp->[0]), "n" => ($path_tmp->[0] =~ tr/Nn//)};
 		$order_tmp++;
 	}
 	my $dup_max_bp_tmp = ($type eq "mito_plant") ? 20000 : 1e12;
@@ -33009,8 +33245,53 @@ sub rank_option_files
 		push @kept_tmp, $item_tmp;
 	}
 	@items_tmp = sort { $a->{"order"} <=> $b->{"order"} } @kept_tmp;
+	# Options that hold the same share and duplicated kb: the one with the fewest N first, then (chloro) the plastome isomer
+	# that most GenBank plastomes have. The two isomers (the small single-copy region one way or the other between the
+	# inverted repeats, both in the cell) hold the same; the suggested set takes option 1 (gene_set_table).
+	$_->{"iso"} = 1 foreach (@items_tmp);
+	if ($type eq "chloro")
+	{
+		my %tie_tmp;
+		push @{$tie_tmp{$_->{"pct"}."\t".($_->{"dup"} eq "-" ? "-" : int($_->{"dup"}/1000))."\t".$_->{"n"}}}, $_ foreach (@items_tmp);
+		my @tied_tmp = map { @$_ } grep { @$_ > 1 } values %tie_tmp;
+		my %seqs_tmp;
+		foreach my $item_tmp (@tied_tmp)
+		{
+			if (exists($item_tmp->{"path"}))
+			{
+				$seqs_tmp{$item_tmp->{"order"}} = $item_tmp->{"path"}[0];
+			}
+			elsif (open(my $fi_tmp, "<", $item_tmp->{"file"}))
+			{
+				# a circle file of one sequence only
+				my @seqs_file_tmp;
+				while (my $line_tmp = <$fi_tmp>)
+				{
+					$line_tmp =~ tr/\r\n//d;
+					if (substr($line_tmp, 0, 1) eq ">")
+					{
+						push @seqs_file_tmp, "";
+					}
+					elsif (@seqs_file_tmp > 0)
+					{
+						$seqs_file_tmp[-1] .= $line_tmp;
+					}
+				}
+				close $fi_tmp;
+				$seqs_tmp{$item_tmp->{"order"}} = $seqs_file_tmp[0] if (@seqs_file_tmp == 1);
+			}
+		}
+		my %class_tmp = plastome_isomer_class(\%seqs_tmp, $tmp_dir);
+		foreach my $item_tmp (grep { exists($class_tmp{$_->{"order"}}) } @tied_tmp)
+		{
+			$item_tmp->{"iso"} = $class_tmp{$item_tmp->{"order"}};
+			$item_tmp->{"path"}[1] .= ($item_tmp->{"iso"} == 0 ? "; plastome isomer as in most GenBank plastomes (psbA and ndhF on the same strand, or psbA and ccsA on opposite strands when ndhF is twice or missing)"
+				: "; the other plastome isomer") if (exists($item_tmp->{"path"}) && $item_tmp->{"iso"} != 1);
+		}
+	}
 	my @ranked_tmp = sort { ($b->{"pct"} eq "-" ? -1 : $b->{"pct"}) <=> ($a->{"pct"} eq "-" ? -1 : $a->{"pct"})
 		|| ($a->{"dup"} eq "-" ? 1e12 : int($a->{"dup"}/1000)) <=> ($b->{"dup"} eq "-" ? 1e12 : int($b->{"dup"}/1000))
+		|| $a->{"n"} <=> $b->{"n"} || $a->{"iso"} <=> $b->{"iso"}
 		|| $a->{"order"} <=> $b->{"order"} } @items_tmp;
 	my $number_tmp = 1;
 	$_->{"number"} = $number_tmp++ foreach (@ranked_tmp);
@@ -33106,6 +33387,7 @@ sub print_results_table
 		# Plastome contigs often run high, so a high depth gets no note. The note is only a label: nothing is removed.
 		my %depth_final_tmp;
 		my %depth_note_tmp;
+		my %numt_option_tmp;            # option file => the NUMT? circle it was made from
 		my %depth_raw_tmp;
 		my %raw_names_tmp;
 		foreach my $seq_tmp (fasta_seq_lengths($raw_file))
@@ -33165,15 +33447,57 @@ sub print_results_table
 					}
 				}
 			}
+			my %final_seq_tmp;
 			foreach my $name_tmp (keys %depth_final_tmp)
 			{
 				next if ($rounds_tmp{$name_tmp} < 10);
-				next if (grep { exists($circle_part_tmp{$_}) } split /_m_/, $name_tmp);
+				my $circle_tmp = (grep { exists($circle_part_tmp{$_}) } split /_m_/, $name_tmp) ? "yes" : "";
 				my @others_tmp = sort { $a <=> $b } map { $depth_final_tmp{$_} } grep { $_ ne $name_tmp && $rounds_tmp{$_} >= 10 } keys %depth_final_tmp;
 				next if (@others_tmp == 0);
 				my $median_tmp = (@others_tmp % 2 == 1) ? $others_tmp[$#others_tmp/2] : ($others_tmp[@others_tmp/2-1]+$others_tmp[@others_tmp/2])/2;
 				if ($depth_final_tmp{$name_tmp} < 0.4*$median_tmp)
 				{
+					# A circle (or a contig an option was made from) gets no NUMT?, unless $numt_circle_gap bp of it in one
+					# piece hit nothing in the mito db: then it closed through nuclear DNA
+					if ($circle_tmp ne "")
+					{
+						next if ($mito_plant_db eq "");
+						if (keys %final_seq_tmp == 0 && open(my $fs_tmp, "<", $final_file))
+						{
+							my $fs_name_tmp = "";
+							while (my $line_tmp = <$fs_tmp>)
+							{
+								chomp($line_tmp);
+								if (substr($line_tmp, 0, 1) eq ">")
+								{
+									($fs_name_tmp) = split /\s+/, substr($line_tmp, 1);
+									$final_seq_tmp{$fs_name_tmp} = "";
+								}
+								elsif ($fs_name_tmp ne "")
+								{
+									$line_tmp =~ s/\s+//g;
+									$final_seq_tmp{$fs_name_tmp} .= $line_tmp;
+								}
+							}
+							close $fs_tmp;
+						}
+						next unless (exists($final_seq_tmp{$name_tmp}));
+						my $gap_tmp = numt_circle_gap($final_seq_tmp{$name_tmp}, $mito_plant_db, $mito_plant_check_min_id, $tmp_dir."numt_circle");
+						next unless (defined($gap_tmp) && $gap_tmp >= $numt_circle_gap);
+						# the options made from it are marked too, and the suggested set does not add them for their sequence
+						if (defined($made_from_ref))
+						{
+							my %parts_tmp = map { $_ => undef } split /_m_/, $name_tmp;
+							foreach my $option_tmp (keys %$made_from_ref)
+							{
+								if (grep { my $id_tmp = $_; $id_tmp =~ s/^rc\((.+)\)$/$1/; exists($parts_tmp{$id_tmp}) } @{$made_from_ref->{$option_tmp}})
+								{
+									$numt_option_tmp{$option_tmp} = $name_tmp;
+									$summary_ref->{"numt_option"}{$option_tmp} = undef if (defined($summary_ref));
+								}
+							}
+						}
+					}
 					$depth_note_tmp{$name_tmp} = "NUMT?";
 					# the suggested set does not add a NUMT? contig for its sequence (gene_set_table)
 					$summary_ref->{"numt"}{$name_tmp} = undef if (defined($summary_ref));
@@ -33306,6 +33630,7 @@ sub print_results_table
 					{
 						my @notes_tmp;
 						push @notes_tmp, $depth_note_tmp{$qid_tmp} if ($label_tmp eq "Final" && exists($depth_note_tmp{$qid_tmp}));
+						push @notes_tmp, "NUMT? (made from ".$numt_option_tmp{$file_tmp}.")" if ($label_tmp =~ m/^Circularized option/ && exists($numt_option_tmp{$file_tmp}));
 						# the circle's own option, or a final contig that is the circle alone
 						push @notes_tmp, "closed in a repeat (where ".$repeat_ref->{$qid_tmp}." split)" if (defined($repeat_ref) && exists($repeat_ref->{$qid_tmp})
 							&& ($label_tmp eq "Final" || ($label_tmp =~ m/^Circularized option/ && defined($made_from_ref) && exists($made_from_ref->{$file_tmp}) && "@{$made_from_ref->{$file_tmp}}" eq $qid_tmp)));
@@ -33384,7 +33709,8 @@ sub print_results_table
 			{
 				$text_tmp .= "Depth: reads that matched the contig end per extension round, averaged over the rounds of the contigs it was merged\n";
 				$text_tmp .= "from. NUMT?: below 0.4x the median depth of the other final contigs (>= 10 rounds each), so it may be a NUMT or nuclear.\n";
-				$text_tmp .= "A contig that circularized, or that a circularized option was made from, gets no NUMT?.\n";
+				$text_tmp .= "A contig that circularized, or that a circularized option was made from, gets no NUMT?, unless ".int($numt_circle_gap/1000)." kb of it in one\n";
+				$text_tmp .= "piece has no hit in the mito database (a circle closed through nuclear DNA); its options then get NUMT? too.\n";
 			}
 			if ($left_out_note_tmp ne "")
 			{
@@ -33950,6 +34276,8 @@ sub gene_set_table
 				if (substr($piece_tmp, 0, 1) eq "O")
 				{
 					next unless (exists($option_held_tmp{$piece_tmp}));
+					# made from a NUMT? circle (print_results_table)
+					next if (defined($summary_ref) && exists($summary_ref->{"numt_option"}{$option_file_tmp{substr($piece_tmp, 1)}}));
 					$circular_tmp = 1;
 					foreach my $name_tmp (keys %{$option_held_tmp{$piece_tmp}})
 					{
@@ -34134,8 +34462,8 @@ sub gene_set_table
 	}
 	else
 	{
-		$text_tmp .= "hold yet, a linear final contig without NUMT? when > 30 % of it is not in the set yet; parts that match the plastome\n";
-		$text_tmp .= "(>= 99 %) are not counted as new. Needed for: the bp of new sequence it added.\n\n";
+		$text_tmp .= "hold yet and has no NUMT?, a linear final contig without NUMT? when > 30 % of it is not in the set yet; parts that\n";
+		$text_tmp .= "match the plastome (>= 99 %) are not counted as new. Needed for: the bp of new sequence it added.\n\n";
 	}
 	if (defined($summary_ref))
 	{
@@ -36871,7 +37199,7 @@ print "...OK\n";
 print OUTPUT4 "...OK\n";
 if (@option_path_notes > 0)
 {
-	my $notes_tmp = "\nPaths from split contigs that reach a start sequence (an option needs ".$option_min_reads." reads across each join; options are numbered by the share of the final assembly they hold):\n";
+	my $notes_tmp = "\nPaths from split contigs that reach a start sequence (an option needs ".$option_min_reads." reads across each join; options are numbered by the share of the final assembly they hold, on a tie the fewest N first".($type eq "chloro" ? ", then the plastome isomer most GenBank plastomes have" : "")."):\n";
 	foreach my $note_tmp (@option_path_notes)
 	{
 		$notes_tmp .= "    ".$note_tmp."\n";
@@ -36935,8 +37263,6 @@ if ($type0 eq "mito_plant" && $type eq "chloro")
 	{
 		print "\nNo chloroplast assembly: the mito_plant seed reads are not screened against the chloroplast\n";
 	}
-	$genome_range_low = $genome_range_low0;
-    $genome_range_high = $genome_range_high0;
 	$first_back_assembly = "";
 	$read = "";
 	$y = '1';
