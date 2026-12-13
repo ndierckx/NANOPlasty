@@ -84,7 +84,6 @@ Project:
 -----------------------
 Project name          = Test
 Type                  = chloro
-Genome Range          = 110000-180000
 Save assembled reads  = 
 Seed Input            = 
 Extend seed directly  = 
@@ -117,10 +116,6 @@ Project:
 Project name          = Choose a name for your project, it will be used for the output files.
 Type                  = (chloro/mito/mito_plant) "chloro" for chloroplast assembly, "mito" for mitochondrial assembly and 
                         "mito_plant" for mitochondrial assembly in plants.
-Genome Range          = (minimum genome size-maximum genome size) The expected genome size range of the genome.
-                        Default value for mito: 12000-20000 / Default value for chloro: 120000-200000
-                        If the expected size is know, you can lower the range, this can be useful when there is a repetitive
-                        region, what could lead to a premature circularization of the genome.
 Save assembled reads  = All the reads used for the assembly will be stored in seperate files (yes/no)
 Seed Input            = The path to the file that contains the seed sequence (optional, there is a build in seed system).
 Extend seed directly  = This gives the option to extend the seed directly, in stead of finding matching reads. Only use this when your seed 
